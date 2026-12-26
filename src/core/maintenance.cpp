@@ -120,22 +120,22 @@ void private_replace(const fs::path& path, std::string_view contents) {
     } catch (...) { std::error_code ignored; fs::remove(temporary, ignored); throw; }
 }
 
-std::string read_small(const fs::path& path, std::uintmax_t limit = 1024 * 1024) {
-    require_plain_path(path);
+std::optional<std::string> read_small_impl(const fs::path& path, std::uintmax_t limit, bool optional) {
 #ifdef _WIN32
     InputHandle file;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
     for (;;) {
-        // Read one immutable file generation while the supervisor publishes
-        // its successor. CRT streams do not share deletion on Windows.
+        // A separate path or attribute probe can fail during MoveFileExW or
+        // describe a different generation. Open without following a reparse
+        // point, then validate and read the same deletion-shared handle.
         file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
         if (file.value != INVALID_HANDLE_VALUE) break;
         const auto error = GetLastError();
+        if (optional && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) return std::nullopt;
         if ((!transient_file_error(error) && error != ERROR_FILE_NOT_FOUND) || std::chrono::steady_clock::now() >= deadline)
             throw MaintenanceError("Cannot read maintenance input file.");
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        require_plain_path(path);
     }
     BY_HANDLE_FILE_INFORMATION details{};
     if (GetFileType(file.value) != FILE_TYPE_DISK || !GetFileInformationByHandle(file.value, &details) ||
@@ -153,6 +153,8 @@ std::string read_small(const fs::path& path, std::uintmax_t limit = 1024 * 1024)
         result.append(buffer.data(), count);
     }
 #else
+    require_plain_path(path);
+    if (optional && !fs::exists(path)) return std::nullopt;
     if (!fs::is_regular_file(path) || fs::file_size(path) > limit) throw MaintenanceError("Invalid maintenance input file.");
     std::ifstream stream(path, std::ios::binary);
     if (!stream) throw MaintenanceError("Cannot read maintenance input file.");
@@ -167,6 +169,16 @@ std::string read_small(const fs::path& path, std::uintmax_t limit = 1024 * 1024)
     if (stream.bad()) throw MaintenanceError("Cannot read maintenance input file.");
     return result;
 #endif
+}
+
+std::string read_small(const fs::path& path, std::uintmax_t limit = 1024 * 1024) {
+    return read_small_impl(path, limit, false).value();
+}
+
+std::optional<Json> read_published_state(const fs::path& path) {
+    const auto contents = read_small_impl(path, 1024 * 1024, true);
+    if (!contents) return std::nullopt;
+    return Json::parse(*contents);
 }
 
 class Database {
@@ -400,8 +412,8 @@ ControlIdentity control_identity(const Config& config, bool require_ready = true
     return result;
 }
 Json read_restart_state(const fs::path& directory) {
-    if (!fs::exists(directory / "latest.json")) return {{"ok", true}, {"state", "idle"}, {"services", Json::array()}};
-    return Json::parse(read_small(directory / "latest.json"));
+    if (auto state = read_published_state(directory / "latest.json")) return std::move(*state);
+    return {{"ok", true}, {"state", "idle"}, {"services", Json::array()}};
 }
 Json public_restart_state(Json state) {
     state.erase("config");
@@ -560,8 +572,8 @@ Json supervisor_update_status(const Config& config, const std::string& job_id) {
     Json state{{"ok", true}, {"state", "idle"}};
     if (supervisor_restart_available(config)) {
         const auto identity = control_identity(config);
-        if (fs::exists(identity.state_directory / "update.json"))
-            state = Json::parse(read_small(identity.state_directory / "update.json"));
+        if (auto published = read_published_state(identity.state_directory / "update.json"))
+            state = std::move(*published);
     }
     if (!job_id.empty() && state.value("job_id", "") != job_id)
         throw MaintenanceError("Update job not found.", 404);
@@ -639,12 +651,11 @@ void SupervisorControl::update_finished(const SupervisorUpdateRequest& request, 
 std::optional<Config> supervisor_running_config(const Config& config) {
     if (!supervisor_restart_available(config)) return {};
     const auto identity = control_identity(config);
-    const auto path = identity.state_directory / "applied.json";
-    if (!fs::exists(path)) return {};
-    auto state = Json::parse(read_small(path));
-    if (state.value("source", "") != config.source.string() || !state.at("values").is_object())
+    auto state = read_published_state(identity.state_directory / "applied.json");
+    if (!state) return {};
+    if (state->value("source", "") != config.source.string() || !state->at("values").is_object())
         throw MaintenanceError("Invalid running configuration state.");
-    return Config{state.at("values"), config.source};
+    return Config{std::move(state->at("values")), config.source};
 }
 Json supervisor_restart_status(const Config& config, const std::string& job_id) {
     const auto identity = control_identity(config);

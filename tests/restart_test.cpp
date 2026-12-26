@@ -72,6 +72,28 @@ void concurrent_state_reads(SupervisorControl& control, const Config& initial,
         check(supervisor_restart_status(initial).at("state") == "complete", "reader refused replacement handle");
         check(supervisor_running_config(initial)->values == applied.values, "running reader refused replacement handle");
     }
+    // An optional state file under a transient sharing conflict must not be
+    // reported missing. The reader should retry and validate the opened file.
+    {
+        TestHandle blocker;
+        blocker.value = CreateFileW((state_directory / "applied.json").c_str(), GENERIC_READ,
+            FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(blocker.value != INVALID_HANDLE_VALUE, "cannot establish transient read conflict");
+        std::atomic<bool> started = false;
+        std::exception_ptr failure;
+        TestThread reader([&] {
+            started.store(true);
+            try {
+                const auto running = supervisor_running_config(initial);
+                check(running && running->values == applied.values, "temporarily locked state appeared missing");
+            } catch (...) { failure = std::current_exception(); }
+        });
+        while (!started.load()) std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        CloseHandle(blocker.value); blocker.value = INVALID_HANDLE_VALUE;
+        reader.join();
+        if (failure) std::rethrow_exception(failure);
+    }
     // A short-lived legacy reader or file scanner can still omit delete
     // sharing. Publication should wait briefly and retain the complete file.
     {
