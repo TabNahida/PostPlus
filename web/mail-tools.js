@@ -5,6 +5,7 @@ window.PostPlusMailTools=(()=>{
   function createSearch(root,{onChange}){
     const form=node("form","mail-search"),bar=node("div","mail-search-bar"),query=node("input"),submit=node("button","button secondary"),clear=node("button","button text-button"),details=node("details","mail-search-filters"),summary=node("summary"),fields=node("div","mail-filter-grid"),status=node("p","field-hint"),more=node("button","button secondary");
     query.type="search";query.maxLength=256;query.id="mail-search-query";submit.type="submit";clear.type="button";more.type="button";
+    query.setAttribute("aria-keyshortcuts","/");
     const controls={q:query};let active=false,next=null,filters={},disposed=false;
     function field(name,label,type="text",options){
       const wrap=node("label"),caption=node("span"),control=node(options?"select":"input");
@@ -18,17 +19,29 @@ window.PostPlusMailTools=(()=>{
     field("has_attachment","Attachments","text",[["","Any"],["true","With attachments"],["false","Without attachments"]]);
     controls.scope.value="current";controls.seen.value="";controls.has_attachment.value="";
     status.setAttribute("role","status");status.hidden=true;more.hidden=true;
-    bar.append(query,submit,clear);details.append(summary,fields);form.append(bar,details,status,more);root.append(form);
+    const searchIcon=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    searchIcon.setAttribute("class","ui-icon");
+    searchIcon.setAttribute("aria-hidden","true");
+    const glyph=document.createElementNS(searchIcon.namespaceURI,"use");
+    glyph.setAttribute("href","/icons.svg#search");
+    searchIcon.append(glyph);
+    bar.append(searchIcon,query,submit,clear);details.append(summary,fields);form.append(bar,details,status,more);root.append(form);
     function translate(){
       query.placeholder=t("Search mail");query.setAttribute("aria-label",t("Search mail"));submit.textContent=t("Search");clear.textContent=t("Clear search");summary.textContent=t("Search filters");more.textContent=t("Load more");
       for(const wrap of fields.children)wrap.children[0].textContent=t(wrap.children[0].dataset.label);
       for(const [name,labels]of Object.entries({scope:["Current folder","All folders"],seen:["Any","Unread","Read"],has_attachment:["Any","With attachments","Without attachments"]}))Array.from(controls[name].children).forEach((option,i)=>{option.textContent=t(labels[i]);});
     }
-    function reset(){active=false;next=null;filters={};form.reset();query.value="";for(const [name,control]of Object.entries(controls))control.value=name==="scope"?"current":"";status.hidden=true;more.hidden=true;}
+    function updateClear(){
+      clear.hidden=!active && !query.value && !details.open;
+    }
+    query.addEventListener("input",updateClear);
+    details.addEventListener("toggle",updateClear);
+    updateClear();
+    function reset(){active=false;details.open=false;next=null;filters={};form.reset();query.value="";for(const [name,control]of Object.entries(controls))control.value=name==="scope"?"current":"";status.hidden=true;more.hidden=true;updateClear();}
     form.addEventListener("submit",event=>{
       event.preventDefault();filters={};
       for(const [name,control]of Object.entries(controls)){const value=control.value.trim();if(!value)continue;if(name==="after"||name==="before"){const timestamp=Date.parse(value+"T00:00:00Z")/1000;if(Number.isFinite(timestamp))filters[name]=String(timestamp+(name==="before"?86400:0));}else filters[name]=value;}
-      active=true;next=null;onChange(false);
+      active=true;details.open=false;updateClear();next=null;onChange(false);
     });
     clear.addEventListener("click",()=>{reset();onChange(false);});more.addEventListener("click",()=>{if(active&&next!==null)onChange(true);});
     translate();

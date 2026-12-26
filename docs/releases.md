@@ -1,8 +1,8 @@
 # Binary releases
 
 Download an archive for your computer from [GitHub Releases](https://github.com/TabNahida/PostPlus/releases).
-See the [1.3.0 release notes](releases/1.3.0.md) for recent security events,
-AbuseIPDB request budgets and the PACE 0.4.0 client migration.
+See the [1.4.0 release notes](releases/1.4.0.md) for the redesigned Webmail and
+administration interfaces, HTTP/2 over HTTPS and the PACE 1.3.3 upgrade.
 Each archive contains the native launcher, its service executables, web pages,
 documentation, the example configuration, and license notices. No compiler,
 xmake, Python, Node.js, or separate OpenSSL/SQLite installation is needed to run
@@ -27,25 +27,25 @@ SHA-256 value against its entry before extracting it:
 
 ```powershell
 # Windows PowerShell
-Get-FileHash .\postplus-1.3.0-windows-x64.zip -Algorithm SHA256
-Expand-Archive .\postplus-1.3.0-windows-x64.zip -DestinationPath .
-Set-Location .\postplus-1.3.0
+Get-FileHash .\postplus-1.4.0-windows-x64.zip -Algorithm SHA256
+Expand-Archive .\postplus-1.4.0-windows-x64.zip -DestinationPath .
+Set-Location .\postplus-1.4.0
 .\postplus.exe
 ```
 
 ```sh
 # Linux
-sha256sum postplus-1.3.0-linux-x86_64.tar.gz
-tar -xzf postplus-1.3.0-linux-x86_64.tar.gz
-cd postplus-1.3.0
+sha256sum postplus-1.4.0-linux-x86_64.tar.gz
+tar -xzf postplus-1.4.0-linux-x86_64.tar.gz
+cd postplus-1.4.0
 ./postplus
 ```
 
 ```sh
 # macOS
-shasum -a 256 postplus-1.3.0-macosx-arm64.tar.gz
-tar -xzf postplus-1.3.0-macosx-arm64.tar.gz
-cd postplus-1.3.0
+shasum -a 256 postplus-1.4.0-macosx-arm64.tar.gz
+tar -xzf postplus-1.4.0-macosx-arm64.tar.gz
+cd postplus-1.4.0
 ./postplus
 ```
 
@@ -97,6 +97,6 @@ baseline used to replace only changed modules during later updates. Only the
 final publication job has repository write permission.
 
 A manual run on a branch uploads tested packages as workflow artifacts without
-publishing a release. To publish, update `set_version` and add matching release
+publishing a release. To publish, update `set_version` and `POSTPLUS_VERSION` in `xmake.lua`, add matching release
 notes in `docs/releases/<version>.md`, then push a tag named `v<version>`.
 The workflow rejects a tag that does not match the project version.

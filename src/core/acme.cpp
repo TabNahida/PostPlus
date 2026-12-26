@@ -501,16 +501,15 @@ public:
     }
     ~ChallengeServer(){
         stopping_=true;
-        if(thread_.joinable()) thread_.join();
         try {listener_->close();} catch(const std::exception&) {}
+        if(thread_.joinable()) thread_.join();
         workers_.join();
     }
 private:
     void accept() {
         while(!stopping_) {
             auto connection=std::make_shared<Connection>(std::chrono::seconds(3));
-            try {listener_->accept(*connection,std::chrono::milliseconds(100));}
-            catch(const NetworkTimeout&) {continue;}
+            try {listener_->accept(*connection,std::chrono::milliseconds::max());}
             catch(const std::exception&) {
                 if(!stopping_) std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;

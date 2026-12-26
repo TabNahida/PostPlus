@@ -2,6 +2,12 @@
 
 The following sections describe supported protocol operations and their limits. Each protocol service runs in its own process and uses PACE through the shared connection layer. The test suite covers TLS authentication, folder discovery, listing, message retrieval and synchronization with independent Python and libcurl clients; it does not certify every mail application or optional protocol extension.
 
+## Browser connections
+
+HTTPS listeners negotiate HTTP/2 using ALPN (h2). A browser can load several resources over the same connection. Each connection supports 16 open streams and up to four active handlers. Webmail, administration and the temporary setup wizard also accept HTTP/1.1 clients. No separate HTTP/2 port is needed.
+
+Plain HTTP and internal loopback RPC use HTTP/1.1. When a reverse proxy terminates TLS, configure browser-facing HTTP/2 on the proxy. The proxy can keep using HTTP/1.1 to reach PostPlus.
+
 ## Transport and authentication
 
 SMTP `STARTTLS`, POP3 `STLS`, and IMAP `STARTTLS` use the configured server certificate and key. After a TLS upgrade, clients must authenticate again; SMTP also requires a new greeting. Failed TLS negotiation closes the connection. Authentication over plaintext is permitted only when both `allow_insecure_auth` is true and the socket peer is loopback. Use the default false value in deployed configurations.

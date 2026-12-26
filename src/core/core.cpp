@@ -5,7 +5,8 @@
 #include <postplus/data_lock.hpp>
 #include <postplus/domains.hpp>
 #include <postplus/domain_tls.hpp>
-#include <pace/http.hpp>
+#include <pace/http_client.hpp>
+#include <pace/runtime/channel.hpp>
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
@@ -352,6 +353,113 @@ void check_json_depth(std::string_view body) {
         else if (c == '}' || c == ']') --depth;
     }
 }
+std::size_t request_limit(const Config& config, const std::string& service, bool internal, const HttpRequest& request) {
+    std::size_t limit = rpc_limit(config);
+    if (!internal) {
+        limit = (request.path == "/api/send" || request.path == "/api/drafts") ? static_cast<std::size_t>(config.number("max_message_bytes",10485760)) * 2 + 16384 : 16384;
+        if (service == "admin" && request.path == "/api/admin/config") limit = 1024 * 1024;
+        if (service == "web" && request.path == "/api/setup") limit = 1024 * 1024;
+        if (service == "web" && lower(request.path.substr(0,request.path.find('?'))) == "/autodiscover/autodiscover.xml") limit = 4096;
+        if (request.method == "GET" || (request.method == "DELETE" && !(service == "admin" && request.path == "/api/admin/users"))) limit = 0;
+    }
+    return limit;
+}
+
+// Synchronous portal handlers may themselves perform RPC on the shared reactor.
+// Never run them on that reactor. A cancelled stream leaves only owned work on
+// the bounded pool, which joins before the portal and its callbacks are released.
+template<class Function>
+pace::task<std::invoke_result_t<Function>> http_work(WorkerPool& pool, Function work) {
+    using Result = std::invoke_result_t<Function>;
+    pace::channel<std::future<Result>> replies(*pace::io_context::current(), 1);
+    auto job = std::make_shared<std::packaged_task<Result()>>(std::move(work));
+    if (!pool.try_post([job, replies]() mutable {
+        (*job)();
+        (void)replies.try_send(job->get_future());
+    }, 64)) throw std::runtime_error("HTTP workers busy");
+    auto result = co_await replies.receive();
+    co_return result->get();
+}
+
+pace::task<void> send_http2(WorkerPool& workers, pace::http::body_writer& writer, HttpResponse response) {
+    pace::http::response head;
+    head.status = response.status;
+    head.content_type = std::move(response.content_type);
+    head.headers.push_back({"x-content-type-options", "nosniff"});
+    for (const auto& [name, value] : response.headers) {
+        auto key = lower(name);
+        if (key == "connection" || key == "transfer-encoding" || key == "content-length") continue;
+        head.headers.push_back({key, value, key == "set-cookie"});
+    }
+    co_await writer.start(std::move(head), response.file ? response.file_size : response.body.size());
+    if (response.file) {
+        auto remaining = response.file_size;
+        while (remaining) {
+            const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(remaining, 65536));
+            auto read_chunk = [file = response.file, count] {
+                std::string bytes(count, '\0');
+                if (!file->read(bytes.data(), static_cast<std::streamsize>(count))) throw std::runtime_error("backup download read failed");
+                return bytes;
+            };
+            auto bytes = co_await http_work(workers, std::move(read_chunk));
+            co_await writer.write(bytes);
+            remaining -= count;
+        }
+    } else if (!response.body.empty()) co_await writer.write(response.body);
+    co_await writer.finish();
+}
+
+pace::http::handler portal_http2(const Config& config, const std::string& service, WorkerPool& workers,
+                                 const HttpPreflight& preflight, const HttpHandler& handler, ip::address peer) {
+    return [&, peer](pace::http::request incoming, pace::http::body_reader& reader, pace::http::body_writer& writer) -> pace::task<void> {
+        auto request = std::make_shared<HttpRequest>();
+        request->encrypted = true;
+        request->peer_address = peer.to_string();
+        request->peer_loopback = peer.is_loopback();
+        request->method = std::move(incoming.method);
+        request->path = std::move(incoming.target);
+        std::optional<HttpResponse> response;
+        try {
+            if (!request->path.starts_with('/') || request->method == "CONNECT") throw std::invalid_argument("invalid request target");
+            for (const auto& field : incoming.headers) {
+                if (!request->headers.emplace(lower(field.name), trim(field.value)).second)
+                    throw std::invalid_argument("duplicate header");
+            }
+            if (!request->headers.contains("host")) throw std::invalid_argument("Host required");
+            if (preflight) {
+                auto check = [request, &preflight] { return preflight(*request); };
+                response = co_await http_work(workers, std::move(check));
+            }
+            if (!response) {
+                const auto limit = request_limit(config, service, false, *request);
+                const auto declared = body_size(request->headers, limit);
+                if (request->headers.contains("expect")) throw std::invalid_argument("Expect unsupported");
+                for (;;) {
+                    auto chunk = co_await reader.read();
+                    if (chunk.empty()) break;
+                    if (chunk.size() > limit - request->body.size()) throw std::length_error("request too large");
+                    request->body.append(chunk);
+                }
+                if (!reader.trailers().empty() || (request->headers.contains("content-length") && declared != request->body.size()))
+                    throw std::invalid_argument("invalid body");
+                auto dispatch = [request, &handler] {
+                    check_json_depth(request->body);
+                    return handler(*request);
+                };
+                response = co_await http_work(workers, std::move(dispatch));
+            }
+        } catch (const std::length_error&) {
+            response = json_response({{"ok",false},{"error","request too large"}}, 413);
+        } catch (const std::invalid_argument&) {
+            response = json_response({{"ok",false},{"error","invalid request"}}, 400);
+        } catch (const Json::exception&) {
+            response = json_response({{"ok",false},{"error","invalid JSON request"}}, 400);
+        } catch (const std::exception&) {
+            response = json_response({{"ok",false},{"error","service unavailable"}}, 503);
+        }
+        co_await send_http2(workers, writer, std::move(*response));
+    };
+}
 void send_response(Connection& connection, const HttpResponse& response, bool complete_request = false) {
     static const std::map<int,std::string> reasons{{200,"OK"},{201,"Created"},{202,"Accepted"},{204,"No Content"},{400,"Bad Request"},{401,"Unauthorized"},{403,"Forbidden"},{404,"Not Found"},{405,"Method Not Allowed"},{409,"Conflict"},{413,"Payload Too Large"},{429,"Too Many Requests"},{500,"Internal Server Error"},{503,"Service Unavailable"}};
     const auto it = reasons.find(response.status);
@@ -399,8 +507,12 @@ HttpResponse json_response(const Json& value, int status) {
     return {status, "application/json; charset=utf-8", value.dump(-1, ' ', false, Json::error_handler_t::replace), {}};
 }
 void serve_http(const Config& config, const std::string& service, HttpHandler handler, bool internal, HttpPreflight preflight, std::function<bool()> stop_requested, bool check_ip_bans) {
+    std::unique_ptr<WorkerPool> https_workers;
+    if (!internal && !config.text("tls_certificate").empty())
+        https_workers = std::make_unique<WorkerPool>(std::clamp(config.number("max_connections", 32), 1, 8));
     serve_tcp(config, service, [&](Connection& connection) {
-        if (!internal && !config.text("tls_certificate").empty()) connection.start_tls_server(config);
+        if (https_workers && connection.start_https(config, portal_http2(config, service, *https_workers,
+                preflight, handler, connection.peer_endpoint().address()))) return;
         bool request_complete = false, response_started = false;
         try {
             connection.set_deadline(std::chrono::steady_clock::now() + std::chrono::seconds(config.number("timeout_seconds",30)));
@@ -424,14 +536,7 @@ void serve_http(const Config& config, const std::string& service, HttpHandler ha
             if (preflight) {
                 if (auto response = preflight(request)) { reject_request(connection,request,*response); return; }
             }
-            std::size_t limit = rpc_limit(config);
-            if (!internal) {
-                limit = (request.path == "/api/send" || request.path == "/api/drafts") ? static_cast<std::size_t>(config.number("max_message_bytes",10485760)) * 2 + 16384 : 16384;
-                if (service == "admin" && request.path == "/api/admin/config") limit = 1024 * 1024;
-                if (service == "web" && request.path == "/api/setup") limit = 1024 * 1024;
-                if (service == "web" && lower(request.path.substr(0,request.path.find('?'))) == "/autodiscover/autodiscover.xml") limit = 4096;
-                if (request.method == "GET" || (request.method == "DELETE" && !(service == "admin" && request.path == "/api/admin/users"))) limit = 0;
-            }
+            const auto limit = request_limit(config, service, internal, request);
             const auto size = body_size(request.headers, limit);
             if (request.headers.contains("expect")) throw std::invalid_argument("Expect unsupported");
             request.body = connection.read(size);
@@ -471,26 +576,29 @@ void serve_rpc(const Config& config, const std::string& service, std::function<J
         return json_response(wire_encode(handler(input)));
     });
 }
+namespace {
+pace::task<pace::http::response> fetch_rpc(std::string url, pace::http::request request, std::size_t limit) {
+    pace::http::pool_options options;
+    options.h1.max_header_bytes = options.h2.max_header_bytes = 32768;
+    options.h1.max_body_bytes = options.h2.max_body_bytes = limit;
+    options.max_idle_connections = 0;
+    pace::http::client client(*pace::io_context::current(), std::move(options));
+    co_return co_await client.fetch(std::move(url), std::move(request));
+}
+}
 Json rpc(const Config& config, const std::string& service, const Json& request,
          std::optional<std::chrono::steady_clock::time_point> deadline) {
     int timeout = service == "transfer" ? (config.outbound_mode()=="direct" ? config.number("direct_timeout_seconds",120) : config.number("smarthost_timeout_seconds",30)) + 10 : config.number("timeout_seconds",30);
     if(service=="filter") timeout=std::max(timeout,(!config.text("clamav_host").empty()?config.number("clamav_timeout_seconds",15):0)+(config.flag("rspamd_enabled")?config.number("rspamd_timeout_seconds",5):0)+5);
     pace::http::request outgoing;
     outgoing.method = "POST";
-    outgoing.target = "/rpc";
-    outgoing.version = "HTTP/1.1";
     outgoing.keep_alive = false;
-    outgoing.headers = {{"Host", "localhost"}, {"Authorization", "Bearer " + config.token()}, {"Content-Type", "application/json"}};
+    outgoing.headers = {{"Authorization", "Bearer " + config.token(), true}, {"Content-Type", "application/json"}};
     outgoing.body = wire_encode(request).dump();
     auto expires = std::chrono::steady_clock::now() + std::chrono::seconds(timeout);
     if (deadline) expires = std::min(expires, *deadline);
-    pace::http::limits limits;
-    limits.max_header_bytes = 32768;
-    limits.max_body_bytes = rpc_limit(config);
-    auto& executor = network_executor();
-    const auto response = executor.run(pace::http::async_fetch(executor.context(),
-        pace::tcp::endpoint{"127.0.0.1", static_cast<std::uint16_t>(config.port(service))},
-        std::move(outgoing), limits), expires);
+    const auto url = "http://127.0.0.1:" + std::to_string(config.port(service)) + "/rpc";
+    const auto response = network_executor().run(fetch_rpc(url, std::move(outgoing), rpc_limit(config)), expires);
     if (response.version != "HTTP/1.1" || response.status != 200) throw std::runtime_error(service + " RPC unavailable (HTTP " + std::to_string(response.status) + ")");
     const auto result = wire_decode(Json::parse(response.body));
     if (!result.is_object() || !result.contains("ok") || !result.at("ok").is_boolean()) throw std::runtime_error("invalid RPC response");

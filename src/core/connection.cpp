@@ -2,6 +2,9 @@
 #include <postplus/process.hpp>
 #include <postplus/tls_stream.hpp>
 #include <pace/dns.hpp>
+#include <pace/http2.hpp>
+#include <pace/tls.hpp>
+#include <pace/net/buffer.hpp>
 #include <atomic>
 #include <algorithm>
 #include <condition_variable>
@@ -9,6 +12,18 @@
 
 namespace postplus {
 namespace {
+// Keep the socket reachable by Connection::request_stop after the negotiated
+// TLS stream moves into serve_connection. All operations run on the same reactor.
+struct WebTransport {
+    pace::tcp::stream& socket;
+    auto read_some(std::span<std::byte> bytes) { return socket.read_some(bytes); }
+    auto write_all(std::span<const std::byte> bytes) { return socket.write_all(bytes); }
+    auto shutdown_write() { return socket.shutdown_write(); }
+    auto close_gracefully(std::chrono::milliseconds wait) { return socket.close_gracefully(wait); }
+    void close() noexcept { socket.close(); }
+    bool is_open() const noexcept { return socket.is_open(); }
+    pace::io_context& context() const noexcept { return socket.context(); }
+};
 tcp::endpoint endpoint_value(const pace::tcp::endpoint& value) {
     auto address = ip::make_address(value.address);
     if (address.is_v6()) { auto v6 = address.to_v6(); v6.scope_id(value.scope_id); address = v6; }
@@ -19,6 +34,7 @@ struct Connection::Impl {
     NetworkExecutor& executor = network_executor();
     std::unique_ptr<pace::tcp::stream> socket;
     std::unique_ptr<TlsStream> tls;
+    std::unique_ptr<pace::tls::stream> https;
     std::optional<tcp::endpoint> peer;
     pace::dns::resolver* resolver = nullptr; // Only accessed on the reactor.
     std::chrono::seconds timeout;
@@ -29,7 +45,7 @@ struct Connection::Impl {
     // throwaway stream here opens an unused OS socket and wakes the reactor on
     // every accept attempt, including idle polling timeouts.
     explicit Impl(std::chrono::seconds value) : timeout(value) {}
-    ~Impl() { if (socket || tls) executor.invoke([&] { tls.reset(); socket.reset(); }); }
+    ~Impl() { if (socket || tls) executor.invoke([&] { https.reset(); tls.reset(); socket.reset(); }); }
     auto expires() const {
         auto result = std::chrono::steady_clock::now() + timeout;
         if (operation_deadline) result = std::min(result, *operation_deadline);
@@ -38,7 +54,10 @@ struct Connection::Impl {
     }
     void cancel() {
         if (resolver) resolver->cancel();
-        if (socket) executor.context().cancel(socket->native_handle());
+        if (socket && socket->is_open()) {
+            if (https && stopping.load()) socket->close();
+            else executor.context().cancel(socket->native_handle());
+        }
     }
     template<class T> pace::task<T> bounded(pace::task<T> operation) {
         if (stopping.load()) throw std::runtime_error("service stopping");
@@ -72,7 +91,7 @@ struct Connection::Impl {
             .timeout = std::max(std::chrono::milliseconds(1), std::chrono::duration_cast<std::chrono::milliseconds>(expires() - std::chrono::steady_clock::now()))});
         resolver = &lookup;
         struct Reset { Impl& value; ~Reset() { value.resolver = nullptr; } } reset{*this};
-        pace::dns::result addresses;
+        pace::dns::resolution addresses;
         try { addresses = co_await lookup.resolve(host); }
         catch (const std::system_error& failure) {
             if (failure.code() == std::errc::timed_out || failure.code() == std::errc::operation_canceled) throw;
@@ -94,7 +113,8 @@ struct Connection::Impl {
     pace::task<std::string> receive_task(std::size_t size) {
         if (!socket) throw std::runtime_error("connection is not connected");
         std::string bytes(size, '\0');
-        const auto count = tls ? co_await tls->read_some(bytes) : co_await socket->read_some(bytes);
+        const auto count = https ? co_await https->read_some(pace::as_writable_bytes(bytes)) :
+            tls ? co_await tls->read_some(bytes) : co_await socket->read_some(pace::as_writable_bytes(bytes));
         if (count == 0) throw NetworkEof();
         bytes.resize(count);
         co_return bytes;
@@ -102,12 +122,13 @@ struct Connection::Impl {
     std::string receive(std::size_t size) { return executor.run(bounded(receive_task(size))); }
     pace::task<void> write_task(std::string_view bytes) {
         if (!socket) throw std::runtime_error("connection is not connected");
-        if (tls) co_await tls->write_all(bytes);
-        else co_await socket->write_all(bytes);
+        if (https) co_await https->write_all(pace::as_bytes(bytes));
+        else if (tls) co_await tls->write_all(bytes);
+        else co_await socket->write_all(pace::as_bytes(bytes));
     }
     pace::task<void> final_write_task(std::string_view bytes) {
-        if (!socket || tls) throw std::logic_error("final plaintext write requires a plaintext connection");
-        co_await socket->write_all(bytes);
+        if (!socket || tls || https) throw std::logic_error("final plaintext write requires a plaintext connection");
+        co_await socket->write_all(pace::as_bytes(bytes));
         // Signal response completion before another worker/reactor round trip.
         // A bounded drain prevents unread trailing bytes from resetting output.
         co_await socket->close_gracefully(std::chrono::milliseconds(100), 8192);
@@ -145,7 +166,7 @@ tcp::endpoint Connection::peer_endpoint() const {
     if (!impl_->peer) throw std::runtime_error("connection is not connected");
     return *impl_->peer;
 }
-bool Connection::encrypted() const { return static_cast<bool>(impl_->tls); }
+bool Connection::encrypted() const { return impl_->tls || impl_->https; }
 void Connection::set_deadline(std::optional<std::chrono::steady_clock::time_point> value) { impl_->deadline = value; }
 void Connection::request_stop() {
     impl_->stopping.store(true);
@@ -191,6 +212,28 @@ bool Connection::wait_readable(std::chrono::milliseconds timeout) {
 }
 void Connection::write(std::string_view bytes) { impl_->executor.run(impl_->bounded(impl_->write_task(bytes))); }
 void Connection::write_and_close(std::string_view bytes) { impl_->executor.run(impl_->bounded(impl_->final_write_task(bytes))); }
+bool Connection::start_https(const Config& config, pace::http::handler handler) {
+    if (!impl_->socket || encrypted() || !impl_->buffer.empty()) throw std::runtime_error("invalid HTTPS transition");
+    const auto deadline = impl_->expires();
+    auto tls = https_config(config);
+    auto& executor = impl_->executor;
+    executor.invoke([&] {
+        if (impl_->stopping.load()) throw std::runtime_error("service stopping");
+        impl_->https = std::make_unique<pace::tls::stream>(WebTransport{*impl_->socket}, std::move(tls), pace::tls::role::server);
+    });
+    executor.run(impl_->https->handshake(), deadline);
+    if (executor.invoke([&] { return impl_->https->selected_protocol(); }) != "h2") return false;
+    pace::http2::server_options options;
+    options.idle_timeout = options.request_timeout = options.send_timeout = impl_->timeout;
+    auto& bounds = options.bounds;
+    bounds.max_decoded_header_bytes = bounds.max_header_bytes = 32768;
+    bounds.max_concurrent_streams = 16;
+    bounds.max_concurrent_handlers = 4;
+    bounds.max_streamed_body_bytes = std::max<std::size_t>(1048576,
+        static_cast<std::size_t>(config.number("max_message_bytes", 10485760)) * 2 + 16384);
+    executor.run(pace::http2::serve_connection(std::move(*impl_->https), std::move(handler), options));
+    return true;
+}
 void Connection::start_tls_server(const Config& config) {
     if (!impl_->socket || encrypted() || !impl_->buffer.empty()) throw std::runtime_error("invalid TLS transition");
     if (impl_->stopping.load()) throw std::runtime_error("service stopping");
@@ -231,17 +274,21 @@ struct SocketListener::Impl {
     NetworkExecutor& executor = network_executor();
     std::unique_ptr<pace::tcp::listener> listener;
     pace::task<void> accept(Connection& connection, std::chrono::milliseconds timeout) {
-        NetworkDeadline timer(executor.context(), std::chrono::steady_clock::now() + timeout,
-                              [&] { executor.context().cancel(listener->native_handle()); });
+        std::optional<NetworkDeadline> timer;
+        if (timeout != std::chrono::milliseconds::max()) {
+            timer.emplace(executor.context(), std::chrono::steady_clock::now() + timeout,
+                          [&] { executor.context().cancel(listener->native_handle()); });
+        }
         try {
             // A completed accept wins a race with its polling timeout. Dropping
             // an already accepted socket here resets a legitimate new client.
             auto socket = co_await listener->accept();
+            connection.impl_->https.reset();
             connection.impl_->tls.reset();
             connection.impl_->socket = std::make_unique<pace::tcp::stream>(std::move(socket));
             connection.impl_->socket->set_no_delay();
             connection.impl_->peer = endpoint_value(connection.impl_->socket->remote_endpoint());
-        } catch (...) { timer.check(); throw; }
+        } catch (...) { if (timer) timer->check(); throw; }
     }
 };
 SocketListener::SocketListener(const tcp::endpoint& endpoint) : impl_(std::make_unique<Impl>()) {
@@ -295,8 +342,9 @@ void serve_listeners(const Config& config, const std::string& service, const std
         accept_threads.emplace_back([&, index] {
             try { while (!stopping.load()) {
                 auto connection = std::make_shared<Connection>(std::chrono::seconds(config.number("timeout_seconds", 30)));
-                try { acceptors[index]->accept(*connection, std::chrono::milliseconds(100)); }
-                catch (const NetworkTimeout&) { continue; }
+                // close() wakes the accept on shutdown. Periodically cancelling a
+                // pending AcceptEx can reset a client arriving at the timeout.
+                try { acceptors[index]->accept(*connection, std::chrono::milliseconds::max()); }
                 catch (const std::exception&) {
                     if (!stopping.load()) { listener_failed.store(true); log(service, "listener stopped after I/O error", "error"); }
                     break;
@@ -354,9 +402,8 @@ void serve_listeners(const Config& config, const std::string& service, const std
         });
         log(service, (listeners[index].name == service ? "" : listeners[index].name + " ") + "listening on " + address.to_string() + ":" + std::to_string(listeners[index].port));
     }
-    bool cancel_sessions = false;
     for (;;) {
-        if (interrupted.load(std::memory_order_relaxed) || process_stop_requested() || listener_failed.load()) { cancel_sessions = true; break; }
+        if (interrupted.load(std::memory_order_relaxed) || process_stop_requested() || listener_failed.load()) break;
         if (stop_requested && stop_requested()) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -364,7 +411,9 @@ void serve_listeners(const Config& config, const std::string& service, const std
     capacity.notify_all();
     for (auto& acceptor : acceptors) acceptor->close();
     for (auto& thread : accept_threads) thread.join();
-    if (cancel_sessions) {
+    // The setup wizard requests shutdown after its response grace period.
+    // Browsers can keep an idle h2 connection open across the service handoff.
+    {
         std::lock_guard lock(mutex);
         for (auto& weak : connections) if (auto connection = weak.lock()) connection->request_stop();
     }

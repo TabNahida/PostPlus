@@ -21,11 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def version():
-    match = re.search(r'^set_version\("([0-9]+\.[0-9]+\.[0-9]+)"\)',
-                      (ROOT / "xmake.lua").read_text(encoding="utf-8"), re.MULTILINE)
+    project = (ROOT / "xmake.lua").read_text(encoding="utf-8")
+    match = re.search(r'^set_version\("([0-9]+\.[0-9]+\.[0-9]+)"\)', project, re.MULTILINE)
     if not match:
         raise ValueError("Cannot find the project release version")
     result = match.group(1)
+    compiled = re.findall(r"""^\s*add_defines\(\s*'POSTPLUS_VERSION="([^"]+)"'""", project, re.MULTILINE)
+    if compiled != [result]:
+        raise ValueError(f"POSTPLUS_VERSION must match project version {result}")
     ref = os.environ.get("GITHUB_REF", "")
     if ref.startswith("refs/tags/") and ref != f"refs/tags/v{result}":
         raise ValueError(f"Tag {ref!r} does not match project version {result}")
@@ -51,7 +54,8 @@ def fingerprint(name):
     own = {"postplus": "src/tools/main.cpp", "postplus-admin": "src/services/web.cpp",
            "postplus-ctl": "src/tools/ctl.cpp", "postplus-clean-data": "src/tools/clean_data.cpp",
            "postplus-update": "src/tools/update.cpp"}.get(module, f"src/services/{module.removeprefix('postplus-')}.cpp")
-    sources = sorted([*(ROOT / "src/core").glob("*.cpp"), *(ROOT / "src/core").glob("*.hpp"),
+    sources = sorted([ROOT / "packages/p/pace/xmake.lua",
+                      *(ROOT / "src/core").glob("*.cpp"), *(ROOT / "src/core").glob("*.hpp"),
                       *(ROOT / "include/postplus").glob("*.hpp"), ROOT / own])
     # Version and unrelated targets are metadata. Actual common dependency and
     # compiler policy changes remain component inputs, without build timestamps.

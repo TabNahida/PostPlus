@@ -228,6 +228,7 @@ def run(s):
         assert s.http(service, "GET", "/favicon.svg")[0] == 200
         for asset, media in (("preferences.js", "application/javascript"),
                              ("preferences.css", "text/css"), ("icons.svg", "image/svg+xml"),
+                             ("airmail.svg", "image/svg+xml"),
                              ("mail-reader.js", "application/javascript"), ("mail-reader.css", "text/css")):
             status, asset_headers, content = s.http(service, "GET", "/" + asset)
             assert status == 200 and content and asset_headers.get("Content-Type", "").startswith(media), (service, asset, status)

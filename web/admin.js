@@ -210,6 +210,7 @@ function showAdminView(view) {
 async function switchView(view) {
   if(restartBusy)return;
   if (!Object.hasOwn(viewLabels,view)) return;
+  if (state.view !== view) $("admin-workspace").scrollTop = 0;
   showAdminView(view);
   if (view === "logs") await loadLogs();
   else if (view === "domains") await domainControl?.refresh();
@@ -226,6 +227,8 @@ function renderUsers() {
   const fragment=document.createDocumentFragment(),admins=usersData.filter(account=>account.admin).length;
   for(const account of accounts){
     const row=element("tr"),email=element("td","",account.username),role=element("td"),actions=element("td","account-actions");
+    row.setAttribute("role","row");
+    for (const cell of [email, role, actions]) cell.setAttribute("role","cell");
     role.append(element("span",account.admin?"role-badge admin":"role-badge",t(account.deletion_pending?"Deletion pending":account.admin?"Administrator":"User")));
     if(!account.deletion_pending){
       const reset=element("button","table-action",t("Reset password"));reset.type="button";reset.setAttribute("aria-label",t("Reset password for {username}",{username:account.username}));reset.addEventListener("click",()=>openUserDialog(account.username));

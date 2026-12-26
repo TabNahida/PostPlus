@@ -2,6 +2,10 @@
 // Only an explicit choice is persisted. A fresh browser always starts in English.
 window.PostPlusI18n = (() => {
   const chinese = {
+    "Message list width":"邮件列表宽度",
+    "Drag to resize, double-click to reset":"拖动调整宽度，双击恢复默认",
+    "Show password":"显示密码",
+    "Hide password":"隐藏密码",
     "Mark as checked":"标记为已检查",
     "Add this domain before marking its DNS checked.":"请先添加此域名，再手动将其 DNS 标记为已检查。",
     "Mark DNS checked for {domain}":"将 {domain} 的 DNS 标记为已检查",
@@ -593,7 +597,7 @@ window.PostPlusI18n = (() => {
     "Use a public domain, not localhost. Allow inbound TCP port 80 through your firewall and router, and serve the challenge directly or through your reverse proxy. Remove incorrect AAAA records before retrying.":"请使用公网域名，不能使用 localhost。请在防火墙及路由器上允许外部 TCP 80 端口访问，并直接或通过反向代理提供验证响应。重试前请删除错误的 AAAA 记录。"
   });
   Object.assign(chinese, {
-    "1 · Mail server address":"1 · 邮件服务器地址",
+    "Mail server address":"邮件服务器地址",
     "The domain after @ in your email addresses.":"邮箱地址中 @ 后面的域名。",
     "Mail server hostname":"邮件服务器主机名",
     "Use a separate hostname such as mail.example.com. Keep your website at the root domain.":"使用 mail.example.com 这样的独立主机名，根域名可继续用于网站。",

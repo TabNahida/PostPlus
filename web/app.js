@@ -204,6 +204,10 @@ function renderFolderState() {
   $("message-archive").hidden = readerFolder === "Archive" || readerFolder === "Drafts";
   $("message-junk").hidden = ["Sent","Drafts"].includes(readerFolder);
   $("message-junk").replaceChildren(icon(readerFolder === "Junk" ? "inbox" : "shield-exclamation"),element("span","",t(readerFolder === "Junk" ? "Not junk" : "Mark as junk")));
+  for (const id of ["message-archive","message-delete","message-junk","draft-edit","reader-back","message-move"]) {
+    const button = $(id);
+    button.title = button.querySelector("span")?.textContent || button.getAttribute("aria-label") || "";
+  }
   closeMoveMenu();
   const menu=$("message-move-menu");menu.replaceChildren();
   for (const name of folderNames()) if(name !== state.view) {
@@ -428,6 +432,29 @@ async function openMessage(id) {
   finally { if (version === state.readVersion) $("reader").removeAttribute("aria-busy"); }
 }
 
+// Navigate without opening and marking each message as read.
+$("message-list").addEventListener("keydown", event => {
+  if(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || !["ArrowDown","ArrowUp","Home","End"].includes(event.key)) return;
+  const rows = Array.from($("message-list").querySelectorAll(".message-row"));
+  const index = rows.indexOf(event.target);
+  if(index < 0) return;
+  const target = {ArrowDown:index+1, ArrowUp:index-1, Home:0, End:rows.length-1}[event.key];
+  if(typeof target !== "number") return;
+  event.preventDefault();
+  rows[target]?.focus();
+});
+document.addEventListener("keydown", event => {
+  if(!state.user || event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey ||
+     event.altKey || event.shiftKey || document.querySelector("dialog[open], [data-navigation=open]") ||
+     event.target.closest("input, textarea, select, [contenteditable]")) return;
+  if(event.key === "/" && $("mail-search-query")?.getClientRects().length){
+    event.preventDefault();
+    $("mail-search-query").focus();
+  } else if(event.key === "Escape" && state.selected && $("message-move-menu").hidden){
+    $("reader-back").click();
+  }
+});
+
 $("reader-back").addEventListener("click", () => {
   document.querySelector(".mail-workspace").classList.remove("reading");
   document.querySelector('.message-row[aria-pressed="true"]')?.focus();
@@ -480,6 +507,7 @@ function beginCompose(draft = null) {
   $("compose-dialog").showModal();
 }
 $("compose-open").addEventListener("click",()=>beginCompose());
+$("mobile-compose").addEventListener("click",()=>beginCompose());
 $("draft-edit").addEventListener("click",()=>beginCompose(state.previews.get(state.selected)));
 $("compose-form").addEventListener("input",markComposeDirty);
 $("compose-format").addEventListener("change",()=>{

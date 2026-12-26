@@ -1,5 +1,5 @@
 set_project("PostPlus")
-set_version("1.3.0")
+set_version("1.4.0")
 set_xmakever("2.9.8")
 set_languages("c++20")
 set_warnings("allextra")
@@ -9,13 +9,12 @@ add_rules("mode.debug", "mode.release")
 
 -- Keep the PACE release digest with the project until tab-repo supplies it.
 add_repositories("postplus-packages .")
-add_requires("pace 0.4.0", {system = false, configs = {
-    tls = true, dns = true, http1 = true, websocket = false, shared = false
+add_requires("pace 1.3.3", {system = false, configs = {
+    shared = false, http2 = true
 }})
 -- PACE and PostPlus must share one pinned static OpenSSL implementation.
 add_requireconfs("pace.openssl3", {override = true, version = "3.6.1",
     system = false, configs = {shared = false}})
-add_requireconfs("pace.c-ares", {override = true, system = false, configs = {shared = false}})
 add_requires("asio 1.34.2", {system = false})
 add_requires("nlohmann_json 3.12.0", {system = false})
 -- Ship OpenSSL and SQLite in the executables; packages must not depend on a
@@ -29,7 +28,7 @@ target("postplus-core")
     add_files("src/core/*.cpp")
     add_headerfiles("include/(postplus/*.hpp)")
     add_includedirs("include", {public = true})
-    add_defines('POSTPLUS_VERSION="1.3.0"', {public = true})
+    add_defines('POSTPLUS_VERSION="1.4.0"', {public = true})
     add_packages("pace", "nlohmann_json", "openssl3", "sqlite3", "zlib", {public = true})
     if is_plat("windows") then
         add_defines("_WIN32_WINNT=0x0A00", "WIN32_LEAN_AND_MEAN", "NOMINMAX", "_CRT_SECURE_NO_WARNINGS", {public = true})

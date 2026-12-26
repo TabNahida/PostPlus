@@ -1,4 +1,5 @@
 #include <postplus/tls_stream.hpp>
+#include <pace/tls.hpp>
 #include <postplus/core.hpp>
 #include <postplus/data_lock.hpp>
 #include <postplus/trust.hpp>
@@ -78,25 +79,25 @@ FileStamp file_stamp(const std::string& filename) {
     if (!result.error) result.size = std::filesystem::file_size(path, result.error);
     return result;
 }
-struct ServerBundle {
-    SharedContext fallback;
+template<class Context> struct ServerBundle {
+    Context fallback;
     // A null entry deliberately fails only the SNI name with broken credentials.
-    std::map<std::string, SharedContext> names;
+    std::map<std::string, Context> names;
 };
 using PairPaths = std::pair<std::string, std::string>;
-struct CachedPair {
+template<class Context> struct CachedPair {
     std::pair<FileStamp, FileStamp> stamps;
-    SharedContext context;
+    Context context;
     std::exception_ptr error;
     bool loaded = false;
 };
-struct CachedServer {
+template<class Context> struct CachedServer {
     std::string configuration;
-    std::map<PairPaths, CachedPair> pairs;
-    std::shared_ptr<const ServerBundle> bundle;
+    std::map<PairPaths, CachedPair<Context>> pairs;
+    std::shared_ptr<const ServerBundle<Context>> bundle;
 };
-using ServernameCallback = int (*)(SSL*, int*, void*);
-std::shared_ptr<const ServerBundle> server_bundle(const Config& config, ServernameCallback callback) {
+template<class Context, class Loader>
+std::shared_ptr<const ServerBundle<Context>> server_bundle(const Config& config, Loader load) {
     const PairPaths fallback{config.values.value("tls_certificate", std::string{}),
                              config.values.value("tls_private_key", std::string{})};
     Json names = Json::object();
@@ -105,7 +106,7 @@ std::shared_ptr<const ServerBundle> server_bundle(const Config& config, Serverna
     // Only preparation workers touch this bounded LRU. Published bundles and
     // SSL_CTX objects are never mutated; in-flight connections retain snapshots.
     static std::mutex mutex;
-    static std::list<CachedServer> cache;
+    static std::list<CachedServer<Context>> cache;
     const std::lock_guard lock(mutex);
     auto found = std::find_if(cache.begin(), cache.end(), [&](const auto& entry) { return entry.configuration == key; });
     if (found == cache.end()) {
@@ -122,7 +123,7 @@ std::shared_ptr<const ServerBundle> server_bundle(const Config& config, Serverna
         if (inserted) it->second = file_stamp(path);
         return it->second;
     };
-    auto prepare = [&](const PairPaths& paths) -> CachedPair& {
+    auto prepare = [&](const PairPaths& paths) -> CachedPair<Context>& {
         auto& pair = entry.pairs[paths];
         const auto current = std::make_pair(stamp(paths.first), stamp(paths.second));
         if (!pair.loaded || pair.stamps != current) {
@@ -135,26 +136,17 @@ std::shared_ptr<const ServerBundle> server_bundle(const Config& config, Serverna
                     current.first.type != std::filesystem::file_type::regular ||
                     current.second.type != std::filesystem::file_type::regular)
                     throw std::runtime_error("cannot inspect TLS certificate/private key");
-                auto prepared = server_context(paths.first, paths.second);
-                if (!names.empty()) {
-                    // The shared callback retrieves per-connection state from
-                    // SSL app_data; it never retains a connection argument.
-                    SSL_CTX_set_tlsext_servername_callback(prepared.get(), callback);
-                    SSL_CTX_set_session_cache_mode(prepared.get(), SSL_SESS_CACHE_OFF);
-                    SSL_CTX_set_options(prepared.get(), SSL_OP_NO_TICKET);
-                    if (SSL_CTX_set_num_tickets(prepared.get(), 0) != 1) tls_error("cannot disable TLS session tickets");
-                }
-                pair.context = SharedContext(std::move(prepared));
+                pair.context = load(paths, !names.empty());
             } catch (...) { pair.error = std::current_exception(); }
         }
         return pair;
     };
     const auto& primary = prepare(fallback);
     if (primary.error) std::rethrow_exception(primary.error);
-    auto bundle = std::make_shared<ServerBundle>();
+    auto bundle = std::make_shared<ServerBundle<Context>>();
     bundle->fallback = primary.context;
     for (const auto& item : names.items()) {
-        SharedContext selected;
+        Context selected;
         try {
             selected = prepare({item.value().at("tls_certificate").get<std::string>(),
                                 item.value().at("tls_private_key").get<std::string>()}).context;
@@ -236,10 +228,27 @@ BIO_METHOD* socket_method() {
 }
 }
 
+pace::tls::config https_config(const Config& config) {
+    using Identity = std::shared_ptr<const pace::crypto::credentials>;
+    auto bundle = server_bundle<Identity>(config, [](const PairPaths& paths, bool) {
+        return pace::crypto::credentials::from_pem_files(paths.first, paths.second);
+    });
+    pace::tls::config tls;
+    tls.alpn = {"h2", "http/1.1"};
+    tls.identity = bundle->fallback;
+    tls.select_identity = [bundle](std::string_view sni, std::span<const std::byte>) {
+        auto name = lower(std::string(sni));
+        if (name.ends_with('.')) name.pop_back();
+        const auto it = bundle->names.find(name);
+        return it == bundle->names.end() ? bundle->fallback : it->second;
+    };
+    return tls;
+}
+
 struct TlsStream::Impl {
     pace::tcp::stream& transport;
     SharedContext configuration;
-    std::shared_ptr<const ServerBundle> server;
+    std::shared_ptr<const ServerBundle<SharedContext>> server;
     std::shared_ptr<X509> pinned;
     std::unique_ptr<SSL, decltype(&SSL_free)> ssl{nullptr, SSL_free};
     bool client = false, handshaken = false, busy = false;
@@ -314,7 +323,18 @@ struct TlsStream::Impl {
 TlsStream::TlsStream(pace::tcp::stream& transport) : impl_(std::make_unique<Impl>(transport)) {}
 TlsStream::~TlsStream() = default;
 void TlsStream::configure_server(const Config& config) {
-    impl_->server = server_bundle(config, Impl::select_certificate);
+    impl_->server = server_bundle<SharedContext>(config, [](const PairPaths& paths, bool has_names) {
+        auto prepared = server_context(paths.first, paths.second);
+        if (has_names) {
+            // The shared callback retrieves per-connection state from
+            // SSL app_data; it never retains a connection argument.
+            SSL_CTX_set_tlsext_servername_callback(prepared.get(), Impl::select_certificate);
+            SSL_CTX_set_session_cache_mode(prepared.get(), SSL_SESS_CACHE_OFF);
+            SSL_CTX_set_options(prepared.get(), SSL_OP_NO_TICKET);
+            if (SSL_CTX_set_num_tickets(prepared.get(), 0) != 1) tls_error("cannot disable TLS session tickets");
+        }
+        return SharedContext(std::move(prepared));
+    });
     impl_->initialize(impl_->server->fallback, false);
 }
 void TlsStream::configure_client(const std::string& hostname) {

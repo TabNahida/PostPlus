@@ -463,6 +463,7 @@ public:
         load_static(root, "/preferences.js", "preferences.js", "application/javascript; charset=utf-8");
         load_static(root, "/preferences.css", "preferences.css", "text/css; charset=utf-8");
         load_static(root, "/icons.svg", "icons.svg", "image/svg+xml");
+        load_static(root, "/airmail.svg", "airmail.svg", "image/svg+xml");
         load_static(root, "/favicon.svg", "favicon.svg", "image/svg+xml");
         load_static(root, "/i18n.js", "i18n.js", "application/javascript; charset=utf-8");
         load_static(root, "/style.css", "style.css", "text/css; charset=utf-8");

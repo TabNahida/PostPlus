@@ -1,6 +1,6 @@
 # PACE backend integration
 
-PostPlus uses the unmodified PACE 0.4.0 Xmake package. Production source no longer
+PostPlus uses the unmodified PACE 1.3.3 Xmake package. Production source no longer
 depends on Asio; an independent Asio TLS client remains in interoperability tests.
 The public APIs, configuration schema, and on-disk formats are unchanged.
 
@@ -8,11 +8,12 @@ The public APIs, configuration schema, and on-disk formats are unchanged.
 |---|---|
 | TCP listeners and connections | PACE TCP, including IPv4, IPv6, dual-stack listeners and numeric scope IDs |
 | Timers and cancellation | PACE reactor callback timers and socket readiness cancellation |
-| Hostname resolution | PACE DNS / c-ares |
+| Hostname resolution | Native PACE DNS resolver |
 | Public DNS diagnostics | PACE UDP `async_exchange` with source filtering and a shared deadline; validated DNS wire format and TCP fallback |
-| Internal RPC client | PACE HTTP/1 `async_fetch` with bounded headers/body and an absolute exchange deadline |
-| HTTP servers | Existing PostPlus framing, admission, response and file streaming policy over PACE transport |
-| Mail and HTTPS TLS | OpenSSL application adapter over PACE-owned sockets and readiness |
+| Internal RPC client | PACE `http::client::fetch` over loopback HTTP/1.1 with bounded headers/body and an absolute exchange deadline |
+| HTTP servers | PACE HTTP/2 streaming handlers over HTTPS and PostPlus HTTP/1.1 framing, with shared application policy |
+| Webmail and admin HTTPS | PACE TLS with SNI and ALPN for h2 and HTTP/1.1 |
+| Mail and outbound TLS | OpenSSL application adapter over PACE-owned sockets and readiness |
 | ACME, ClamAV, relay, MX delivery, port probes | Shared PACE connection/listener facade |
 
 ## Execution and compatibility
@@ -23,6 +24,8 @@ Socket creation, cancellation and destruction stay on the reactor. A blocked
 client therefore does not hold up another connection's network operations.
 The service admission cap also bounds queued sessions. Shutdown closes listeners,
 cancels active session I/O when requested, and joins workers before the reactor.
+Service and ACME listeners wait until a client arrives or the listener closes.
+This avoids periodically cancelling an in-flight Windows AcceptEx operation.
 
 The absolute connection deadline spans repeated reads and DNS/connect retries;
 incoming fragments cannot restart it. Polling is separate from connection failure:
@@ -43,9 +46,23 @@ each preparation checks certificate/key metadata and reloads changed pairs.
 Broken optional credentials affect only their matching SNI hostname. Concurrent
 connections retain their own certificate-selection state.
 
+## Portal HTTPS
+
+The Webmail and admin listeners offer h2 and HTTP/1.1 through ALPN. PACE selects
+the configured identity by SNI from cached certificate snapshots. Clients without
+ALPN use HTTP/1.1. Plain HTTP and the local RPC listeners keep HTTP/1.1.
+
+PACE handles HTTP/2 framing and flow control. Portal checks run before the
+application reads the body. The same route limits apply with or without a declared
+content length. Synchronous handlers and file reads use a bounded worker pool.
+The reactor streams backup files in 64 KiB chunks. Each connection permits
+16 streams and four active handlers. Idle, request and send timeouts use
+`timeout_seconds`. With Node.js installed, the mail client integration suite
+also checks both HTTPS listeners using an independent HTTP/2 client.
+
 ## High-level API boundaries
 
-PostPlus 1.3.0 adopts PACE 0.4.0's `http::async_fetch` for internal RPC and
+PostPlus uses PACE 1.3.3's `http::client::fetch` for internal RPC and
 `udp::async_exchange` for public DNS. The executor's deadline overload wraps both
 in `pace::with_deadline`, including dispatch delay and nested socket waits, and
 maps timeout errors to the existing application exception. PACE owns and closes
@@ -54,6 +71,7 @@ handoff and manual cancellation timer, along with the hand-written UDP receive
 and source-filtering loop. The shared reactor remains in use; direct blocking
 clients that create a context for every request are unnecessary here.
 
+The client derives Host from the numeric loopback URL and port.
 RPC preserves its bearer token, loopback endpoint, request framing, 32 KiB header
 limit, configured body bound and response validation. DNS keeps its 8 KiB receive
 bound, truncation checks, transaction/question validation and TCP fallback.
@@ -66,8 +84,8 @@ work on the bounded worker pool. The existing TLS adapter also retains per-domai
 SNI, platform trust, reusable mail input polling and exact readiness pinning.
 Those application policies are outside this targeted client API migration.
 
-See PACE's [0.4.0 client migration guide](https://github.com/TabNahida/PACE/blob/v0.4.0/docs/reference/direct-clients.md)
-and [deadline contracts](https://github.com/TabNahida/PACE/blob/v0.4.0/docs/reference/structured-concurrency.md).
+See PACE's [1.3.3 HTTP clients guide](https://github.com/TabNahida/PACE/blob/v1.3.3/docs/reference/http/clients.md)
+and [deadline contracts](https://github.com/TabNahida/PACE/blob/v1.3.3/docs/reference/runtime/structured-concurrency.md).
 
 ## Validation and performance
 

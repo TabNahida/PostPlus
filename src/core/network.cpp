@@ -24,6 +24,15 @@ void WorkerPool::post(std::function<void()> work) {
     { std::lock_guard lock(mutex_); if (stopping_) throw std::runtime_error("worker pool stopping"); work_.push_back(std::move(work)); }
     ready_.notify_one();
 }
+bool WorkerPool::try_post(std::function<void()> work, std::size_t queue_limit) {
+    {
+        std::lock_guard lock(mutex_);
+        if (stopping_ || work_.size() >= queue_limit) return false;
+        work_.push_back(std::move(work));
+    }
+    ready_.notify_one();
+    return true;
+}
 void WorkerPool::join() {
     { std::lock_guard lock(mutex_); stopping_ = true; }
     ready_.notify_all();

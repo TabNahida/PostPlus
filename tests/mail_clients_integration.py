@@ -7,6 +7,9 @@ from email.message import EmailMessage
 from email.policy import SMTP
 import http.client
 import imaplib
+import json
+import shutil
+import subprocess
 import os
 from pathlib import Path
 import poplib
@@ -107,6 +110,15 @@ def run(s):
     for user in (alice, bob):
         assert s.rpc("auth", op="create", username=user, password=PASSWORD)["ok"]
     verify_discovery(s, bob)
+    if shutil.which("node"):
+        s.start("admin")
+        try:
+            subprocess.run(["node", str(ROOT / "tests/https_protocols.cjs"), str(s.ports["web"]), str(s.ports["admin"])],
+                           input=json.dumps({"username": bob, "password": PASSWORD}), text=True, timeout=35, check=True)
+        finally:
+            s.stop("admin")
+    else:
+        print("SKIP independent HTTP/2 checks (Node.js unavailable)", flush=True)
     messages = []
     for number in range(2):
         message = EmailMessage(policy=SMTP)

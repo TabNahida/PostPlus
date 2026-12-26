@@ -1,6 +1,7 @@
 #include <postplus/dns.hpp>
 #include <postplus/dkim.hpp>
-#include <pace/udp.hpp>
+#include <pace/net/udp.hpp>
+#include <cstring>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -90,10 +91,12 @@ Bytes native_query(const Bytes& request,Clock::time_point deadline) {
         auto& executor=network_executor();
         // PACE filters replies by IP, port, family and scope without resetting
         // the shared deadline. DNS transaction/question validation follows below.
-        const auto response=executor.run(pace::udp::async_exchange(executor.context(),{"1.1.1.1",53},
-            std::string(reinterpret_cast<const char*>(request.data()),request.size()),max_packet),limit);
+        const auto response=executor.run(pace::udp::async_exchange({"1.1.1.1",53},
+            std::as_bytes(std::span(request)), {.max_reply_size=max_packet}),limit);
         if(response.truncated || response.data.empty())throw std::runtime_error("invalid DNS datagram");
-        return {response.data.begin(),response.data.end()};
+        Bytes bytes(response.data.size());
+        std::memcpy(bytes.data(),response.data.data(),bytes.size());
+        return bytes;
     }
     catch(const NetworkTimeout&){throw DnsError("dns_timeout","The public DNS resolver did not answer in time. Allow outbound UDP port 53 and retry.");}
     catch(const std::exception&){throw DnsError("dns_unavailable","Cannot read a response from the public DNS resolver. Check network access and retry.");}

@@ -12,6 +12,8 @@
 #include <string_view>
 #include <vector>
 
+namespace pace::http { class handler; }
+
 namespace postplus {
 using Json = nlohmann::json;
 struct TcpListener {
@@ -70,6 +72,8 @@ public:
     // Finish a plaintext response on the reactor, with bounded TCP input drain.
     // Call only after the complete request has been consumed.
     void write_and_close(std::string_view bytes);
+    // Returns true after serving an h2 session, false for the HTTP/1.1 reader.
+    bool start_https(const Config& config, pace::http::handler handler);
     void start_tls_server(const Config& config);
     void start_tls_client(const std::string& hostname);
     bool encrypted() const;

@@ -58,7 +58,7 @@ Keep the executables and `web` folder together. No compiler, Python, or Node.js 
 
 Install [xmake](https://xmake.io/) 2.9.8 or newer and a C++20 compiler. Windows users need Visual Studio 2022's **Desktop development with C++** workload; Linux users can use GCC 12 or newer; macOS users need current Xcode Command Line Tools.
 
-Xmake resolves PACE 0.4.0 from the bundled, checksum-pinned [package recipe](packages/p/pace/xmake.lua), with HTTP/1, TLS, and DNS enabled. PACE and PostPlus use the same static OpenSSL 3.6.1; c-ares 1.34.8 supplies asynchronous DNS. See [build dependencies](docs/build-dependencies.md) for package configuration and repository troubleshooting.
+Xmake resolves PACE 1.3.3 from the bundled, checksum-pinned [package recipe](packages/p/pace/xmake.lua), with the unified HTTP client, HTTP/1, HTTP/2, TLS, and DNS enabled. Webmail and the admin portal negotiate HTTP/2 over HTTPS automatically. Clients without h2 continue to use HTTP/1.1. PACE and PostPlus use the same static OpenSSL 3.6.1; PACE provides native asynchronous DNS. See [build dependencies](docs/build-dependencies.md) for package configuration and repository troubleshooting.
 
 From the repository root:
 
@@ -150,6 +150,8 @@ python tests/integration.py --build-dir build --mode debug
 ```
 
 xmake installs pinned dependencies. Web checks require Node.js 22 or newer; integration tests require Python 3.12 or newer. Tests use isolated data directories, local accounts and ports, and a simulated relay. They do not send public email. Diagnostics are written under `build/test-runs/`.
+
+With Python Playwright and its Chromium browser installed, run `python tests/portal_layout_browser.py` to check both desktop and mobile layouts using local fixtures.
 
 [GitHub Actions](.github/workflows/ci.yml) builds and tests Linux, Windows, and macOS in Debug and Release. The source layout is:
 

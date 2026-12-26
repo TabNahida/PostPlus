@@ -24,9 +24,11 @@ xmake run postplus
 
 The first build downloads and builds dependencies, so it can take longer than later builds. The server runs until you press **Ctrl+C**. Keep that terminal open while you use the web interfaces. You do not need a Python launcher or a separately installed web server.
 
-The pinned network dependencies are PACE 0.4.0 and c-ares 1.34.8; PACE and PostPlus use the same static OpenSSL 3.6.1 libraries. Xmake downloads these automatically; see [build dependencies](build-dependencies.md) for the enabled PACE modules and repository troubleshooting.
+The pinned network dependency is PACE 1.3.3; PACE and PostPlus use the same static OpenSSL 3.6.1 libraries. Xmake downloads these automatically; see [build dependencies](build-dependencies.md) for the enabled PACE modules and repository troubleshooting.
 
 If you already have a built distribution, keep the launcher, every `postplus-*` service executable, and the `web` directory together. Run `postplus` (`postplus.exe` on Windows) from that directory. Use `--config` to select a configuration elsewhere; the parent directory must be writable by the server account.
+
+With HTTPS configured, Webmail and administration negotiate HTTP/2 via ALPN on their existing ports. Older clients, plain HTTP and internal RPC continue to use HTTP/1.1.
 
 ## 2. Open and unlock setup
 
@@ -126,13 +128,17 @@ Use **Delivery queue** to inspect delayed or quarantined mail and **Service logs
 
 ### Customize the interface
 
-Open **Settings** near your account at the bottom of the navigation panel. Language and appearance controls are also available before signing in and during first-run setup.
+Open **Settings** in Webmail or **Display settings** in Administration near your account at the bottom of the navigation panel. Language and appearance controls are also available before signing in and during first-run setup.
 
 - Choose **English** or **简体中文**. English is the default.
 - Choose a light or dark theme, or follow the system appearance. System mode is the default and responds when your device changes theme.
 - Adjust display density and, in Webmail, the reading text size. These preferences apply immediately and are remembered in the current browser for each portal. They do not change mail or server configuration.
 
-On a phone, use the navigation button to open folders or administration pages. Selecting a destination closes the navigation panel. Open a message to read it, then use the back button to return to the list. Wide administration tables scroll within their section.
+On desktop, drag the divider to resize the message list. Double-click to reset it. With the divider focused, use Left or Right to resize and Enter to reset.
+
+In Webmail, press `/` to focus search. With a message row focused, use the arrow keys, Home or End to browse without marking messages read. Enter opens the selected message and Escape returns focus to the list.
+
+On a phone, tap the pencil button in the header to compose a message. Use the navigation button to open folders or administration pages. Selecting a destination closes the navigation panel. Open a message to read it, then use the back button to return to the list. Wide administration tables scroll within their section.
 
 In administration, open **User accounts → Account password policy**. Set the minimum length and select any required uppercase letters, lowercase letters, digits, or symbols, then save. The default minimum is 8 characters, with no mandatory character categories. The policy is stored on the server and applies to future account creation and password resets, including CLI operations; existing passwords and sessions remain valid. **Server settings** is the separate page for ports, TLS, delivery and other operating settings.
 

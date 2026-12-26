@@ -56,7 +56,7 @@
 .restart-service-copy .field-hint { margin:0; font-size:12px; line-height:1.7; }
 .restart-service-row .button { flex-shrink:0; min-height:40px; }
 @media(max-width:700px) {
-  #view-settings .settings-save { width:calc(100% - 32px); bottom:10px; padding:18px; gap:16px; align-items:stretch; flex-direction:column; }
+  #view-settings .settings-save { width:100%; bottom:8px; padding:14px; gap:10px; align-items:stretch; flex-direction:column; }
   #settings-save { width:100%; }
   #view-settings .dns-technical { padding:18px 14px; }
   .admin-dns-fields { grid-template-columns:1fr; gap:20px; }
@@ -65,3 +65,7 @@
   .restart-service-group { padding:22px 18px; }
 }
 #inspect-attachments{display:grid;gap:9px;margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}#inspect-attachments:empty{display:none}#inspect-attachments .attachment-card{display:flex;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--surface,#fff);color:var(--ink);text-decoration:none}#inspect-attachments .attachment-copy{display:flex;min-width:0;flex-direction:column;gap:5px}#inspect-attachments strong{font-size:12px;overflow-wrap:anywhere}#inspect-attachments small{font-size:11px}
+
+@media (max-height: 580px) {
+  #view-settings .settings-save { position: static; }
+}

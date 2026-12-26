@@ -16,23 +16,19 @@ PostPlus executables do not require Xmake, CMake, or the package cache at runtim
 
 ```lua
 add_repositories("postplus-packages .")
-add_requires("pace 0.4.0", {system = false, configs = {
-    tls = true, dns = true, http1 = true, websocket = false, shared = false
+add_requires("pace 1.3.3", {system = false, configs = {
+    shared = false, http2 = true
 }})
 add_requireconfs("pace.openssl3", {override = true, version = "3.6.1",
     system = false, configs = {shared = false}})
-add_requireconfs("pace.c-ares", {override = true, system = false,
-    configs = {shared = false}})
 ```
 
-The local recipe pins the official v0.4.0 source archive with SHA-256
-`46957eec8edaecc1d0806810f9114a8bfd3af685dad44018579288151afbeed6`.
+The local recipe pins the official v1.3.3 source archive with SHA-256
+`1728ec18ebe232e26c8fcb35ed6f80149dc0c88477555bcd3cdd847df6f76ef5`.
 It is included so clean builds do not depend on an external recipe update.
 
-The selected modules are `pace_runtime`, `pace_net`, `pace_http1`, `pace_tls`, and
-`pace_dns`. WebSocket, HTTP/2, QUIC, HTTP/3, and intrusive profiling are disabled.
-c-ares 1.34.8 is the pinned DNS dependency from the PACE recipe; Xmake resolves its
-CMake build tooling automatically. The dependency graph overrides PACE's default
+The recipe builds runtime, net, HTTP, HTTP/1, HTTP/2, http_client, crypto, TLS and native DNS.
+PACE also builds dns_encrypted when both TLS and DNS are enabled. WebSocket is disabled. The dependency graph overrides PACE's default
 OpenSSL requirement with PostPlus's OpenSSL 3.6.1, keeping one static implementation
 for transport, certificate management, signing, and cryptographic operations.
 Do not remove that override or separately link another OpenSSL version.
@@ -50,7 +46,7 @@ xmake require --info
 
 ## Repository troubleshooting
 
-If Xmake reports that c-ares 1.34.8 is unavailable, the official package-recipe
+If Xmake cannot find a pinned dependency, the official package-recipe
 cache may predate that version. Update the official repository specifically:
 
 ```sh

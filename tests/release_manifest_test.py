@@ -45,8 +45,10 @@ def archive(directory, platform, arch, extension, unsafe=False):
 
 def fingerprint_test(directory):
     sources = directory / "sources"
-    for folder in ("src/core", "include/postplus", "src/services"):
+    for folder in ("src/core", "include/postplus", "src/services", "packages/p/pace"):
         (sources / folder).mkdir(parents=True)
+    recipe = sources / "packages/p/pace/xmake.lua"
+    recipe.write_text("http2 = false")
     (sources / "xmake.lua").write_text('set_version("0.2.1")\nset_languages("c++20")\nadd_requires("openssl3 3.6.1")\nadd_defines(\'POSTPLUS_VERSION="0.2.1"\')\n')
     for name, value in {"src/core/core.cpp": "shared", "include/postplus/core.hpp": "header",
                         "src/services/smtp.cpp": "SMTP", "src/services/auth.cpp": "AUTH"}.items():
@@ -58,6 +60,16 @@ def fingerprint_test(directory):
         path = sources / "xmake.lua"
         path.write_text(path.read_text().replace("0.2.1", "0.2.2"))
         assert (smtp, auth) == (release.fingerprint("postplus-smtp"), release.fingerprint("postplus-auth")), "release version changed component identity"
+        path.write_text(path.read_text().replace("0.2.2", "0.2.3", 1))
+        try:
+            release.version()
+        except ValueError as error:
+            assert "POSTPLUS_VERSION" in str(error), error
+        else:
+            raise AssertionError("package version differs from executable version")
+        recipe.write_text("http2 = true")
+        assert smtp != release.fingerprint("postplus-smtp") and auth != release.fingerprint("postplus-auth"), "PACE recipe change overlooked"
+        recipe.write_text("http2 = false")
         (sources / "src/services/auth.cpp").write_text("new AUTH")
         assert smtp == release.fingerprint("postplus-smtp") and auth != release.fingerprint("postplus-auth"), "one module invalidated unrelated module"
         (sources / "src/core/core.cpp").write_text("new shared core")

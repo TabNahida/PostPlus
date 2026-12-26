@@ -1,5 +1,6 @@
 #include <postplus/core.hpp>
-#include <pace/udp.hpp>
+#include <pace/net/udp.hpp>
+#include <pace/net/buffer.hpp>
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
@@ -319,13 +320,15 @@ void stop_pending_operations() {
         require_cancelled(reader);
         pair.peer.request_stop(); // stopping an already stopped session is safe
     }
-    SocketListener listener({ip::address_v4::loopback(), 0});
-    Connection peer;
-    Pending accepting([&] { listener.accept(peer, 10s); }, [&] { listener.close(); });
-    accepting.require_pending();
-    listener.close();
-    require_cancelled(accepting);
-    listener.close();
+    for (const auto timeout : {10000ms, std::chrono::milliseconds::max()}) {
+        SocketListener listener({ip::address_v4::loopback(), 0});
+        Connection peer;
+        Pending accepting([&] { listener.accept(peer, timeout); }, [&] { listener.close(); });
+        accepting.require_pending();
+        listener.close();
+        require_cancelled(accepting);
+        listener.close();
+    }
     std::cout << "PASS request_stop cancels pending read/poll and listener close cancels pending accept\n";
 }
 
@@ -404,7 +407,10 @@ void rpc_client_contract() {
                 const auto name = lower(line.substr(0, colon));
                 const auto value = trim(line.substr(colon + 1));
                 if (name == "authorization") authorized = value == "Bearer " + token;
-                if (name == "host") host = value == "localhost";
+                if (name == "host") {
+                    check(!host, "duplicate RPC host");
+                    host = value == "127.0.0.1:" + std::to_string(config.port("auth"));
+                }
                 if (name == "content-length") size = std::stoul(value);
             }
             check(authorized && host, "RPC authorization/host headers changed");
@@ -444,12 +450,12 @@ void rpc_client_contract() {
 
 pace::task<void> udp_peer(pace::udp::socket& server, pace::udp::socket& unrelated, bool reply) {
     const auto incoming = co_await server.receive();
-    check(incoming.data == "query", "UDP query changed");
+    check(pace::as_string_view(incoming.data) == "query", "UDP query changed");
     for (int attempt = 0; attempt < (reply ? 1 : 10); ++attempt) {
-        co_await unrelated.send("wrong source", incoming.sender);
+        co_await unrelated.send(pace::as_bytes("wrong source"), incoming.sender);
         co_await server.context().sleep_for(10ms);
     }
-    if (reply) co_await server.send(std::string("\0ok\xff", 4), incoming.sender);
+    if (reply) co_await server.send(pace::as_bytes(std::string_view("\0ok\xff", 4)), incoming.sender);
 }
 
 void udp_exchange_contract() {
@@ -471,9 +477,9 @@ void udp_exchange_contract() {
             [&] { executor.invoke([&] { server->close(); unrelated->close(); }); });
         bool timed_out = false;
         try {
-            const auto packet = executor.run(pace::udp::async_exchange(executor.context(), endpoint, "query", 8192),
+            const auto packet = executor.run(pace::udp::async_exchange(endpoint, pace::as_bytes("query"), {.max_reply_size = 8192}),
                 Clock::now() + (reply ? 2s : 60ms));
-            check(reply && !packet.truncated && packet.data == std::string("\0ok\xff", 4),
+            check(reply && !packet.truncated && pace::as_string_view(packet.data) == std::string("\0ok\xff", 4),
                 "UDP exchange accepted another sender or changed binary data");
         } catch (const NetworkTimeout&) { timed_out = true; }
         check(timed_out != reply, "unrelated UDP replies extended the absolute deadline");

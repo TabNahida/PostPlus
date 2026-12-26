@@ -1,12 +1,15 @@
 #pragma once
-#include <pace/tcp.hpp>
+#include <pace/net/tcp.hpp>
 #include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 
+namespace pace::tls { struct config; }
+
 namespace postplus {
 struct Config;
+pace::tls::config https_config(const Config& config);
 
 // Borrowed PACE transport; callers keep it alive and serialize operations.
 // Cancellation ends the current wait without closing the connection, allowing

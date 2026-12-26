@@ -14,19 +14,22 @@ class Element{
 function nodes(root){return root.children.flatMap(item=>[item,...nodes(item)]);}
 function fixture(){
   const timers=new Map();let timer=0;
-  const sandbox={window:{},document:{createElement:tag=>new Element(tag)},URLSearchParams,Date,clearTimeout:id=>timers.delete(id),setTimeout:callback=>{timers.set(++timer,callback);return timer;},PostPlusI18n:{language:"en",t:(key,args={})=>key.replace(/\{(\w+)\}/g,(all,name)=>args[name]??all)}};
+  const sandbox={window:{},document:{createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)},URLSearchParams,Date,clearTimeout:id=>timers.delete(id),setTimeout:callback=>{timers.set(++timer,callback);return timer;},PostPlusI18n:{language:"en",t:(key,args={})=>key.replace(/\{(\w+)\}/g,(all,name)=>args[name]??all)}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../web/mail-tools.js"),"utf8"),sandbox);
   return {api:sandbox.window.PostPlusMailTools,timers};
 }
 async function run(){
   const f=fixture(),root=new Element(),changes=[],search=f.api.createSearch(root,{onChange:value=>changes.push(value)}),form=root.children[0],inputs=nodes(root);
   const q=inputs.find(item=>item.id==="mail-search-query"),selects=inputs.filter(item=>item.tagName==="SELECT"),dates=inputs.filter(item=>item.type==="date");
+  const clear=inputs.find(item=>item.textContent==="Clear search"),filters=inputs.find(item=>item.tagName==="DETAILS");
+  assert.equal(clear.hidden,true);
+  filters.open=true;filters.fire("toggle");assert.equal(clear.hidden,false);
   q.value="验证码 + <b>";selects[0].value="all";selects[1].value="false";selects[2].value="true";dates[0].value="2026-10-01";dates[1].value="2026-10-15";
-  form.fire("submit");assert.equal(search.active,true);assert.deepEqual(changes,[false]);
+  form.fire("submit");assert.equal(search.active,true);assert.equal(filters.open,false);assert.equal(clear.hidden,false);assert.deepEqual(changes,[false]);
   const params=new URLSearchParams(search.query("INBOX").split("?")[1]);
   assert.equal(params.get("q"),"验证码 + <b>");assert.equal(params.get("folder"),"all");assert.equal(params.get("seen"),"false");assert.equal(params.get("has_attachment"),"true");assert.equal(params.get("before"),String(Date.parse("2026-10-16T00:00:00Z")/1000));
   search.show({has_more:true,offset:0,limit:50});const more=inputs.find(item=>item.textContent==="Load more");assert.equal(more.hidden,false);more.fire("click");assert.deepEqual(changes,[false,true]);assert.match(search.query("INBOX",true),/offset=50/);
-  search.show({indexing:true,has_more:false});assert.match(root.textContent,/Indexing existing mail/);search.reset();assert.equal(search.active,false);assert.equal(q.value,"");
+  search.show({indexing:true,has_more:false});assert.match(root.textContent,/Indexing existing mail/);search.reset();assert.equal(search.active,false);assert.equal(q.value,"");assert.equal(clear.hidden,true);
   const requests=[],panel=new Element(),delivery=f.api.createDelivery(panel,{request:url=>new Promise((resolve,reject)=>requests.push({url,resolve,reject}))});
   let pending=delivery.load("one");assert.equal(requests[0].url,"/api/messages/one/delivery-status");
   requests[0].resolve({recipients:[{recipient:"<b>user@example.com</b>",state:"retrying",last_error:"<script>error</script>",attempts:2,next_attempt:1700000000,events:[{state:"queued",created_at:1699999000}]}]});await pending;

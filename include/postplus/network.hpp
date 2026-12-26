@@ -1,8 +1,8 @@
 #pragma once
 #include <postplus/ip.hpp>
-#include <pace/io_context.hpp>
-#include <pace/operation.hpp>
-#include <pace/tcp.hpp>
+#include <pace/runtime/io_context.hpp>
+#include <pace/runtime/operation.hpp>
+#include <pace/net/tcp.hpp>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -118,6 +118,7 @@ public:
     explicit WorkerPool(std::size_t count);
     ~WorkerPool();
     void post(std::function<void()> work);
+    bool try_post(std::function<void()> work, std::size_t queue_limit);
     void join();
 private:
     std::mutex mutex_;
